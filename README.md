@@ -59,8 +59,8 @@ All parameters live in a single `config.yaml` - camera settings, detection thres
 
 ### **System Requirements (my setup)**
 - **GPU:** NVIDIA GPU with CUDA support (GTX 1660+ with 6GB VRAM)
-- **Python:** 3.10 (CARLA 0.9.15 compatibility)
-- **CARLA:** 0.9.15 required
+- **Python:** 3.12
+- **CARLA:** 0.9.16
 - **Memory:** 32GB RAM
 
 ---
@@ -68,8 +68,8 @@ All parameters live in a single `config.yaml` - camera settings, detection thres
 ## 🛠️ Installation
 
 ```bash
-git clone https://github.com/your-username/carla-perception-system.git
-cd carla-perception-system
+git clone https://github.com/kmatzaro/ad_adas_projects.git
+cd ad_adas_projects
 
 # Create virtual environment (recommended)
 python3 -m venv venv
@@ -78,10 +78,10 @@ source venv/bin/activate   # Windows: venv\Scripts\activate
 # Install dependencies with CUDA support
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install --no-deps ultralytics 
-pip install -r requirements.txt
+pip install -r perception_ad/requirements.txt
 
 # Install CARLA (if needed)
-pip install carla==0.9.15
+pip install carla==0.9.16
 ```
 
 > **Important:** Ensure CARLA server is running before launching the perception system.
@@ -90,27 +90,31 @@ pip install carla==0.9.15
 
 ## ⚙️ Configuration
 
-All settings are configured through `config.yaml`:
+All settings are configured through `perception_ad/config.yaml`:
 
 ### **Core System Settings**
 ```yaml
 carla:
   host: "localhost"
   port: 2000
-  town: "Town03"
+  town: "Town01"
   FPS: 30
-  validation_mode: false
-  enable_recording: false
-  enable_debugs: true
+  validation_mode: False
+  enable_recording: False
+  enable_debugs: False
+  enable_traffic: True
 
-  camera:
-    image_width: 960
-    image_height: 540
+sensors:
+  front_camera:
+    image_size_x: 1280
+    image_size_y: 720
     fov: 90
     transform:
       location: { x: 1.5, y: 0.0, z: 1.3 }
       rotation: { pitch: -8, yaw: 0.0, roll: 0.0 }
 ```
+
+Frames are resized to `lane_detector.image_resize` before lane and object detection.
 
 ### **Object Detection Configuration**
 ```yaml
@@ -150,19 +154,19 @@ validation:
 
 ### **1. Start CARLA Server**
 ```bash
-# Linux/macOS
+# Linux
 ./CarlaUE4.sh
 
-# Windows  
+# Windows
 CarlaUE4.exe
 
-# Alternative: Use CARLA package
-carla-simulator
+# Low GPU memory (for example 6 GB cards)
+./CarlaUE4.sh -quality-level=Low -RenderOffScreen -nosound
 ```
 
 ### **2. Run Perception System**
 ```bash
-python carla_perception_main.py
+python perception_ad/carla_perception_main.py
 ```
 
 ### **3. Controls**
@@ -186,22 +190,17 @@ Enhanced Perception Performance (60 frames):
 ## 📂 Project Structure
 
 ```
-perception-ad/
-├── carla_perception_main.py      # Main CARLA application and coordination
-├── enhanced_perception.py        # Dual perception system coordinator  
-├── simple_lane_detection.py      # Classical CV lane detection pipeline
-├── object_detection.py           # YOLO-based object detection
-├── bev_transformer.py            # Bird's eye view transformation
-├── validation_lane_detection.py  # Ground truth validation pipeline
-├── config.yaml                   # System configuration
-├── requirements.txt              # Python dependencies
-├── recordings/                   # Video output directory (created at runtime)
-├── demo/
-|   ├── generate_gif.py           # Python script that makes a gif out of a video
-|   └── perception_demo.gif       $ Demo perception GIF
-├── validation_*/                 # Validation results (timestamped)
-|   ├── overlays/                 # Detection vs ground truth visualizations
-|   └── logs/                     # Quantitative metrics and reports
+ad_adas_projects/
+├── perception_ad/
+│   ├── carla_perception_main.py   # Application entry point
+│   ├── config.yaml                # System configuration
+│   ├── requirements.txt           # Python dependencies
+│   ├── actors/                    # Vehicle, traffic and sensor management
+│   ├── display/                   # Pygame display and video recording
+│   ├── perception/                # Lanes, objects, tracking, LiDAR depth, BEV
+│   │   └── validation/            # Lane validation against the CARLA map
+│   └── performance/               # Timing metrics
+├── LICENSE
 └── README.md
 ```
 
@@ -210,17 +209,16 @@ perception-ad/
 ## 📊 Validation & Metrics
 
 ### **Automated Validation Pipeline**
+Set `validation_mode: True` and run the app. Results are written to `validation_<timestamp>/` in the folder you run it from.
+
 - **Ground Truth Extraction:** Samples CARLA HD map waypoints along vehicle trajectory
 - **Camera Projection:** Projects 3D waypoints to 2D image coordinates using camera intrinsics
 - **Accuracy Measurement:** Computes pixel-level errors between detected and ground truth centerlines
 - **Statistical Analysis:** Mean error, RMSE, accuracy percentages, detection success rates
 
 ### **Output Metrics**
-```csv
-frame_id,timestamp,mean_error_px,rmse_px,pct_within_10px,detection_success
-0,15.2,8.3,12.1,85.7,true
-1,25.4,7.9,11.8,87.2,true
-```
+`logs/validation_metrics.csv` has one row per capture:
+`frame_id, timestamp, mean_error_px, rmse_px, max_error_px, min_error_px, pct_within_threshold, num_gt_points, num_detected_points, detection_success`
 
 ### **Visual Validation**
 - **Overlay Images:** Ground truth (yellow) vs detected (red) centerlines
@@ -241,20 +239,20 @@ print(f"GPU: {torch.cuda.get_device_name(0)}")
 
 **Solutions:**
 - Install CUDA-enabled PyTorch: `pip install torch --index-url https://download.pytorch.org/whl/cu121`
-- Check GPU memory with `nvcc --version`
+- Check GPU memory with `nvidia-smi`
 - Reduce model size: Change `model_size: '11n'` for lower memory usage
 
 ### **Performance Issues**
 **Symptoms:** >33ms processing time, frame drops, stuttering
 
 **Solutions:**
-- **Reduce resolution:** Lower `image_width/height` in config
+- **Reduce resolution:** Lower `image_size_x/y` and `image_resize` in config
 - **Lighter model:** Use `model_size: '11n'` instead of `'11s'`
 - **Disable features:** Set `bev_enabled: false`, `enable_debugs: false`
 
 ### **Detection Quality Issues**
 **Poor distant object detection:**
-- Increase `image_width/height` for better resolution
+- Increase `image_size_x/y` and `image_resize` for better resolution
 - Decrease `confidence_threshold` to 0.5-0.6
 - Use larger model: `model_size: '11m'`
 
@@ -309,17 +307,17 @@ detection_classes = {
 - ✅ BEV transformation support
 - ✅ GPU-accelerated YOLO detection  
 - ✅ Comprehensive validation pipeline
+- ✅ Object tracking between frames
+- ✅ LiDAR-based distance estimation
 - ✅ Professional performance monitoring
 
 ### **Planned Enhancements**
 - **Advanced Features:**
-  - [ ] Object tracking between frames
-  - [ ] Distance estimation for detected objects
   - [ ] Lane curvature and vehicle offset calculation
   - [ ] Weather condition adaptation
 
 - **System Improvements:**
-  - [ ] Multi-camera sensor fusion
+  - [ ] Multi-camera sensor fusion (extra cameras are present but disabled by default)
   - [ ] Integration with vehicle control systems
   - [ ] Real-time parameter tuning interface
   - [ ] Advanced weather condition testing

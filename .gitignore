@@ -4,7 +4,8 @@ perception_ad/*.pt
 perception_ad/perception_data/recordings
 perception_ad/perception_data/validation_*
 perception_ad/perception_data/demo/*_linkedin.gif
-perception_ad/control
+perception_ad/control/
+perception_ad/validation_*/
 !perception_ad/perception/validation/validation_20250720_124216
 
 carla
