@@ -211,7 +211,14 @@ class TemporalTracker:
         left_coords = self._handle_missing_left(left_coords)
         right_coords = self._handle_missing_right(right_coords)
         
-        return left_coords, right_coords
+        return self._to_pixels(left_coords), self._to_pixels(right_coords)
+    
+    @staticmethod
+    def _to_pixels(coords: Optional[LaneCoordinates]) -> Optional[LaneCoordinates]:
+        """Round a float copy to integer pixels for drawing"""
+        if coords is None:
+            return None
+        return LaneCoordinates(*(int(round(v)) for v in coords.to_array()))
     
     def _apply_smoothing(self, current: Optional[LaneCoordinates], 
                         previous: Optional[LaneCoordinates]) -> Optional[LaneCoordinates]:
@@ -221,9 +228,10 @@ class TemporalTracker:
         
         # Apply weighted average
         smoothed_coords = (self.params.smoothing_factor * previous.to_array() + 
-                          (1 - self.params.smoothing_factor) * current.to_array()).astype(int)
+                          (1 - self.params.smoothing_factor) * current.to_array())
         
-        return LaneCoordinates.from_array(smoothed_coords)
+        # Keep floats here; rounding happens on the way out
+        return LaneCoordinates(*smoothed_coords.tolist())
     
     def _handle_missing_left(self, left_coords: Optional[LaneCoordinates]) -> Optional[LaneCoordinates]:
         """Handle missing left lane detection"""

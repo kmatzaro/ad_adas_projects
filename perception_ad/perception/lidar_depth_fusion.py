@@ -29,13 +29,19 @@ class LiDARDepthFusion:
         cam_cfg   = config['sensors']['front_camera']
         lidar_cfg = config['sensors']['lidar']
 
-        img_w = cam_cfg['image_size_x']
-        img_h = cam_cfg['image_size_y']
+        cam_w = cam_cfg['image_size_x']
+        cam_h = cam_cfg['image_size_y']
         fov_deg = cam_cfg['fov']
 
-        # Intrinsic matrix
-        fx = (img_w / 2.0) / math.tan(math.radians(fov_deg / 2.0))
-        fy = fx
+        # Bounding boxes are in the resized image, so project into that size
+        resize = config['lane_detector']['image_resize']
+        img_w = resize['image_width']
+        img_h = resize['image_height']
+
+        # Focal length at the camera's own size, then scaled per axis
+        f = (cam_w / 2.0) / math.tan(math.radians(fov_deg / 2.0))
+        fx = f * img_w / cam_w
+        fy = f * img_h / cam_h
         cx = img_w / 2.0
         cy = img_h / 2.0
         self.K = np.array([[fx,  0, cx],
@@ -112,6 +118,9 @@ class LiDARDepthFusion:
         # Transform to camera frame: (N, 4)
         pts_cam = (self._T_lidar_to_cam @ pts_hom.T).T
 
+        # CARLA axes (x forward, y right, z up) -> optical (x right, y down, z forward)
+        pts_cam = np.stack([pts_cam[:, 1], -pts_cam[:, 2], pts_cam[:, 0]], axis=1)
+
         # Keep only points in front of camera
         mask = pts_cam[:, 2] > 0.5
         pts_cam = pts_cam[mask]
@@ -119,7 +128,7 @@ class LiDARDepthFusion:
             return []
 
         # Perspective projection
-        p = self.K @ pts_cam[:, :3].T          # (3, N)
+        p = self.K @ pts_cam.T                 # (3, N)
         u = p[0] / p[2]
         v = p[1] / p[2]
         depth = pts_cam[:, 2]
@@ -151,9 +160,9 @@ class LiDARDepthFusion:
         loc = tf['location']
         rot = tf['rotation']
         tx, ty, tz = loc['x'], loc['y'], loc['z']
-        p = math.radians(rot.get('pitch', 0.0))
+        p = -math.radians(rot.get('pitch', 0.0))
         y = math.radians(rot.get('yaw',   0.0))
-        r = math.radians(rot.get('roll',  0.0))
+        r = -math.radians(rot.get('roll',  0.0))
 
         Rz = np.array([[ math.cos(y), -math.sin(y), 0],
                        [ math.sin(y),  math.cos(y), 0],

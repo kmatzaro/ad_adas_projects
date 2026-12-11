@@ -1,5 +1,6 @@
 import numpy as np
 import logging
+import cv2
 from typing import Dict, List, Tuple, Optional, Literal
 from dataclasses import dataclass
 
@@ -149,7 +150,7 @@ class ObjectDetector:
         
         try:
             results = self.model(
-                image,
+                cv2.cvtColor(image, cv2.COLOR_RGB2BGR),  # Ultralytics expects BGR
                 classes = list(self.detection_classes.keys()),
                 conf = self.confidence_threshold,
                 iou = self.nms_threshold,

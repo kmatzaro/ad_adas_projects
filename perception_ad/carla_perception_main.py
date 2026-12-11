@@ -508,7 +508,7 @@ class CarlaLaneDetection:
 if __name__ == '__main__':
     # Load config with error handling
     try:
-        with open("./perception_ad/config.yaml") as f:
+        with open("./config.yaml") as f:
             cfg = yaml.safe_load(f)
     except FileNotFoundError:
         print("ERROR: config.yaml not found")
