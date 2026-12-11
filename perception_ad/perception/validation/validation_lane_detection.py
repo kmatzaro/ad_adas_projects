@@ -37,6 +37,8 @@ class LaneValidator:
     - Statistical analysis and reporting
     """
     
+    WARMUP_SECONDS = 2.0
+    
     def __init__(self, config: dict, world, camera_actor, vehicle, lane_detector):
         """
         Initialize lane validation pipeline.
@@ -64,6 +66,10 @@ class LaneValidator:
         # Compute camera intrinsics and validate setup
         self._compute_camera_intrinsics()
         self._validate_configuration()
+        
+        # Capture schedule (simulation seconds). Set from the first frame seen.
+        self.frame_id = 0
+        self.next_capture_time = None
         
         # Initialize logging structures
         self.validation_logs: List[ValidationMetrics] = []
@@ -117,21 +123,24 @@ class LaneValidator:
             self.img_w = self.lane_detector.params.img_width 
             self.img_h = self.lane_detector.params.img_height
             
-            # Extract field of view from camera attributes
+            # Camera's native size and field of view
+            cam_w = float(self.camera.attributes['image_size_x'])
+            cam_h = float(self.camera.attributes['image_size_y'])
             fov_degrees = float(self.camera.attributes['fov'])
             
-            # Convert FOV to focal length in pixels
-            # focal_length = image_width / (2 * tan(fov/2))
-            focal_length = self.img_w / (2.0 * np.tan(np.radians(fov_degrees) / 2.0))
+            # Focal length at native size, then scaled per axis to the resized image
+            focal_length = cam_w / (2.0 * np.tan(np.radians(fov_degrees) / 2.0))
+            fx = focal_length * self.img_w / cam_w
+            fy = focal_length * self.img_h / cam_h
             
             # Construct intrinsic matrix
             self.K = np.array([
-                [focal_length, 0,            self.img_w / 2],
-                [0,            focal_length, self.img_h / 2], 
+                [fx,           0,            self.img_w / 2],
+                [0,            fy,           self.img_h / 2], 
                 [0,            0,            1             ]
             ], dtype=np.float64)
             
-            self.logger.debug(f"Camera intrinsics computed: focal_length={focal_length:.2f}, FOV={fov_degrees}°")
+            self.logger.debug(f"Camera intrinsics computed: fx={fx:.2f}, fy={fy:.2f}, FOV={fov_degrees}°")
             
         except (KeyError, ValueError, AttributeError) as e:
             raise RuntimeError(f"Failed to compute camera intrinsics: {e}")
@@ -151,13 +160,13 @@ class LaneValidator:
         if self.config['threshold_px'] <= 0:
             raise ValueError(f"threshold_px must be positive, got {self.config['threshold_px']}")
     
-    def sample_ground_truth_waypoints(self, vehicle, sample_distance: float = 0.1, 
+    def sample_ground_truth_waypoints(self, start_location, sample_distance: float = 0.1, 
                                     max_points: int = 100, lookahead_distance: float = 50.0) -> List:
         """
         Sample ground truth waypoints along the ego vehicle's lane.
         
         Args:
-            vehicle: CARLA vehicle actor
+            start_location: Where to start sampling from
             sample_distance: Distance between waypoint samples in meters
             max_points: Maximum number of waypoints to sample
             lookahead_distance: Maximum distance to sample ahead
@@ -166,12 +175,11 @@ class LaneValidator:
             List of CARLA Location objects representing lane centerline
         """
         try:
-            ego_location = vehicle.get_transform().location
-            ego_waypoint = self.map.get_waypoint(ego_location)
+            ego_waypoint = self.map.get_waypoint(start_location)
             
             if ego_waypoint is None:
                 self.logger.warning("Vehicle not on a valid lane - using vehicle position")
-                return [ego_location]
+                return [start_location]
             
             waypoints = []
             current_waypoint = ego_waypoint
@@ -200,12 +208,13 @@ class LaneValidator:
             self.logger.error(f"Failed to sample ground truth waypoints: {e}")
             return []
     
-    def project_3d_to_image(self, world_location) -> Optional[Tuple[int, int]]:
+    def project_3d_to_image(self, world_location, camera_transform) -> Optional[Tuple[int, int]]:
         """
         Project 3D world coordinates to 2D image pixels using camera transform.
         
         Args:
             world_location: CARLA Location in world coordinates
+            camera_transform: Camera pose when the image was taken
             
         Returns:
             Tuple (u, v) of pixel coordinates, or None if point is behind camera
@@ -220,7 +229,7 @@ class LaneValidator:
             ])
             
             # Transform from world to camera coordinates
-            camera_transform_matrix = np.array(self.camera.get_transform().get_inverse_matrix())
+            camera_transform_matrix = np.array(camera_transform.get_inverse_matrix())
             camera_point = camera_transform_matrix @ world_point
             
             # CARLA coordinate system conversion: (x,y,z) → (y,-z,x)
@@ -439,7 +448,7 @@ class LaneValidator:
     
     def validate_single_frame(self, image: np.ndarray, left_coords: Optional[np.ndarray],
                             right_coords: Optional[np.ndarray], frame_id: int, 
-                            timestamp: float) -> ValidationMetrics:
+                            timestamp: float, camera_transform) -> ValidationMetrics:
         """
         Perform validation on a single frame.
         
@@ -449,18 +458,19 @@ class LaneValidator:
             right_coords: Detected right lane coordinates
             frame_id: Frame identifier
             timestamp: Simulation timestamp
+            camera_transform: Camera pose when the image was taken
             
         Returns:
             ValidationMetrics for this frame
         """
         try:
             # 1. Sample ground truth waypoints
-            gt_3d_points = self.sample_ground_truth_waypoints(self.vehicle)
+            gt_3d_points = self.sample_ground_truth_waypoints(camera_transform.location)
             
             # 2. Project to 2D image coordinates
             gt_2d_points = []
             for location in gt_3d_points:
-                pixel_coords = self.project_3d_to_image(location)
+                pixel_coords = self.project_3d_to_image(location, camera_transform)
                 if pixel_coords is not None:
                     gt_2d_points.append(pixel_coords)
             
@@ -590,40 +600,30 @@ class LaneValidator:
         except Exception as e:
             self.logger.error(f"Failed to generate summary report: {e}")
     
-    def run_validation(self, sim_time: float, image: np.ndarray, frame_id: int, 
-                      capture_times: float, logs: list, left_coords: Optional[np.ndarray], 
-                      right_coords: Optional[np.ndarray]) -> Tuple[int, float, list]:
+    def run_validation(self, sim_time: float, image: np.ndarray, left_coords: Optional[np.ndarray],
+                      right_coords: Optional[np.ndarray], camera_transform) -> None:
         """
-        Validation method.
+        Validate this frame if a capture is due. Call once per front camera frame.
         """
-        # Only process frames we're going to save
-        if sim_time >= capture_times and frame_id < self.config['num_captures']:
-            
-            # NOW we do the validation work (only for frames we're saving)
-            metrics = self.validate_single_frame(image, left_coords, right_coords, frame_id, sim_time)
-            
-            # Convert metrics to dictionary for backward compatibility
-            metrics_dict = {
-                'frame': metrics.frame_id,
-                'mean_error': metrics.mean_error_px,
-                'rmse': metrics.rmse_px,
-                f"pct_within_{self.config['threshold_px']}px": metrics.pct_within_threshold,
-                'len_det_mid': metrics.num_detected_points
-            }
-            
-            logs.append(metrics_dict)
-            self.validation_logs.append(metrics)
-            
-            frame_id += 1
-            capture_times += self.config['interval_seconds']
-            
-            # Save results
-            self.save_validation_results()
-            
-            if frame_id >= self.config['num_captures']:
-                if not hasattr(self, '_validation_complete_logged'):
-                    self.logger.info(f"Validation complete: {self.statistics['total_frames']} frames processed")
-                    print(f"Validation complete: results in {self.output_dir}")
-                    self._validation_complete_logged = True
+        if self.frame_id >= self.config['num_captures']:
+            return
         
-        return frame_id, capture_times, logs
+        if self.next_capture_time is None:
+            # Give the car and the lane smoothing a moment to settle
+            self.next_capture_time = sim_time + self.WARMUP_SECONDS
+        
+        if sim_time < self.next_capture_time:
+            return
+        
+        metrics = self.validate_single_frame(image, left_coords, right_coords,
+                                             self.frame_id, sim_time, camera_transform)
+        self.validation_logs.append(metrics)
+        self.frame_id += 1
+        self.next_capture_time = sim_time + self.config['interval_seconds']
+        
+        # Save after every capture so an early exit keeps the results
+        self.save_validation_results()
+        print(f"Validation capture {self.frame_id}/{self.config['num_captures']}")
+        
+        if self.frame_id >= self.config['num_captures']:
+            print(f"Validation complete: results in {self.output_dir}")

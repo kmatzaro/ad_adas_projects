@@ -24,12 +24,8 @@ class SensorManager:
         # Performance monitoring
         self.performance_monitor = PerformanceMonitor(config)
 
-        self.validation_mode = config['carla']['validation_mode']
-        if self.validation_mode:
-            self.frame_id = 0
-            self.capture_times = 0.0
-            self.logs = []
-            self.sim_time = None
+        # Set by the main application when validation mode is on
+        self.lane_validator = None
 
     def init_sensor(self, sensor_type, attach_to, sensor_id: str):
         if sensor_type == 'RGBCamera':
@@ -146,6 +142,13 @@ class SensorManager:
 
                 # Update debug images for the overlays
                 self.display_manager.update_debug_images(processed_frame.debug_images)
+
+                if self.lane_validator:
+                    left, right = processed_frame.lane_coords or (None, None)
+                    # image.timestamp and image.transform belong to this exact frame
+                    self.lane_validator.run_validation(
+                        image.timestamp, frame, left, right, image.transform
+                    )
 
             elif camera_id in ["left_camera", "right_camera", "rear_camera"]:
                 processed_frame = self.perception_module.process_object_detection_camera(frame, camera_id, timestamp)

@@ -2,6 +2,7 @@ import pygame
 import sys
 import yaml
 import time
+from pathlib import Path
 import carla
 from perception.enhanced_perception import EnhancedPerception
 from perception.validation.validation_lane_detection import LaneValidator
@@ -267,6 +268,7 @@ class CarlaLaneDetection:
             self.lane_validator = LaneValidator(
                 self.config, self.world, self.front_camera, self.vehicle, self.perception.lane_detector
             )
+            self.sensor_manager.lane_validator = self.lane_validator
             print("Validation pipeline initialized")
         except Exception as e:
             print(f"Validation setup failed: {e}")
@@ -366,9 +368,9 @@ class CarlaLaneDetection:
             throttle = 1.0
         if keys[pygame.K_s]:
             brake = 1.0
-        if keys[pygame.K_a]:
-            steer = 0.3
         if keys[pygame.K_d]:
+            steer = 0.3
+        if keys[pygame.K_a]:
             steer = -0.3
         
         control = carla.VehicleControl(
@@ -508,7 +510,7 @@ class CarlaLaneDetection:
 if __name__ == '__main__':
     # Load config with error handling
     try:
-        with open("./config.yaml") as f:
+        with open(Path(__file__).resolve().parent / "config.yaml") as f:
             cfg = yaml.safe_load(f)
     except FileNotFoundError:
         print("ERROR: config.yaml not found")

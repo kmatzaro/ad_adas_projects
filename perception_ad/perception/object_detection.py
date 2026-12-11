@@ -1,6 +1,7 @@
 import numpy as np
 import logging
 import cv2
+from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Literal
 from dataclasses import dataclass
 
@@ -89,7 +90,8 @@ class ObjectDetector:
         try:
             model_name = f"yolo{self.model_size}.pt"
             self.logger.info(f"Loading YOLO model: {model_name}")
-            self.model = YOLO(model_name)
+            # Keep weights in perception_ad/, whatever folder the app is run from
+            self.model = YOLO(Path(__file__).resolve().parents[1] / model_name)
 
             # Configure for inference (disable training features)
             self.model.overrides.update({
